@@ -27,7 +27,7 @@ public class NotePadPlugin : BasePlugin, IMiraPlugin
     {
         Instance = this;
         Settings = new NotePadLocalSettings(Config);
-        ReactorCredits.Register("NotePad", "1.4.6", false, ReactorCredits.AlwaysShow);
+        ReactorCredits.Register("NotePad", "1.4.7", false, ReactorCredits.AlwaysShow);
 
         var harmony = new Harmony("maxi.notepad");
         harmony.PatchAll();
@@ -35,5 +35,6 @@ public class NotePadPlugin : BasePlugin, IMiraPlugin
         TouIntegration.Initialize(harmony);
 
         Log.LogInfo("[NotepadPlugin] Loaded as MiraAPI mod!");
+        Log.LogInfo("[NotepadPlugin] Role Info direct-bubble renderer build active.");
     }
 }
