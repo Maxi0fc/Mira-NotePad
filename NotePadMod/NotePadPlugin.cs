@@ -32,7 +32,6 @@ public class NotePadPlugin : BasePlugin, IMiraPlugin
         var harmony = new Harmony("maxi.notepad");
         harmony.PatchAll();
 
-        // Initialize soft dependency integration with Town of Us Mira if present
         TouIntegration.Initialize(harmony);
 
         Log.LogInfo("[NotepadPlugin] Loaded as MiraAPI mod!");

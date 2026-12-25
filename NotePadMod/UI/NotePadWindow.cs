@@ -159,11 +159,6 @@ public class NotePadWindow(nint ptr) : Minigame(ptr)
         Input.ResetInputAxes();
     }
 
-    /// <summary>
-    /// Applies the current Scale Factor local setting to the notepad window.
-    /// Scales the panel, text, and side buttons together uniformly so every
-    /// element keeps its position relative to the notepad window.
-    /// </summary>
     public static void ApplyScale()
     {
         if (_instance == null || _instance._scaleRoot == null) return;

@@ -5,7 +5,6 @@ using MiraAPI.Utilities;
 using MiraAPI.Utilities.Assets;
 using UnityEngine;
 
-
 namespace NotePadMod;
 
 public enum NotepadButtonRow
@@ -34,7 +33,7 @@ public sealed class NotePadLocalSettings(ConfigFile config) : LocalSettingsTab(c
 {
     public override string TabName => "Notepad";
     protected override bool ShouldCreateLabels => true;
-    public static LoadableResourceAsset NotepadIcon { get; } = new("NotePadMod.Resources.notepad_logo.png");
+    public static LoadableResourceAsset NotepadIcon { get; } = new("NotePadMod.Resources.notepad_logo.png", typeof(NotePadLocalSettings).Assembly);
     public override LocalSettingTabAppearance TabAppearance => new()
     {
         TabButtonHoverColor = Color.yellow,

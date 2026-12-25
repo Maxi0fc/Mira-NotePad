@@ -28,7 +28,6 @@ public static class RoleColorizer
 
         try
         {
-            // 1. Process custom roles registered in MiraAPI
             foreach (var customRole in CustomRoleManager.CustomMiraRoles)
             {
                 if (customRole == null) continue;
@@ -50,7 +49,6 @@ public static class RoleColorizer
                 count++;
             }
 
-            // 2. Also check RoleManager.Instance.AllRoles for vanilla or other registered roles
             if (RoleManager.Instance?.AllRoles != null)
             {
                 foreach (var role in RoleManager.Instance.AllRoles)

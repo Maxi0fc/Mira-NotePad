@@ -30,7 +30,6 @@ public static class ModifierColorizer
 
         try
         {
-            // 1. Load all registered modifiers from MiraAPI ModifierManager
             if (ModifierManager.Modifiers != null)
             {
                 foreach (var mod in ModifierManager.Modifiers)
@@ -57,7 +56,6 @@ public static class ModifierColorizer
                 }
             }
 
-            // 2. Scan assemblies for any additional BaseModifier or TouBaseGameModifier implementations
             Type? touBaseModType = TouIntegration.IsTouPresent ? TouIntegration.GetTouBaseGameModifierType() : null;
 
             foreach (var assembly in AppDomain.CurrentDomain.GetAssemblies())
