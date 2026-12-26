@@ -10,7 +10,7 @@ public static class GameFlowPatch
     public static void OnGameStart()
     {
         NotePadWindow.ClearText();
-        NotePadWindow.CloseWindow();
+        NotePadWindow.CloseImmediately();
         JotedRoleLabels.Clear();
     }
     [HarmonyPatch(typeof(ShipStatus), nameof(ShipStatus.Start))]
@@ -19,27 +19,27 @@ public static class GameFlowPatch
     {
         RoleColorizer.Refresh();
         ModifierColorizer.Refresh();
-        NotePadWindow.CloseWindow();
+        NotePadWindow.CloseImmediately();
     }
     [HarmonyPatch(typeof(LobbyBehaviour), nameof(LobbyBehaviour.Start))]
     [HarmonyPostfix]
     public static void OnLobbyStart()
     {
         NotePadWindow.ClearText();
-        NotePadWindow.CloseWindow();
+        NotePadWindow.CloseImmediately();
         JotedRoleLabels.Clear();
     }
     [HarmonyPatch(typeof(MeetingHud), nameof(MeetingHud.Start))]
     [HarmonyPostfix]
-    public static void OnMeetingStart() => NotePadWindow.CloseWindow();
+    public static void OnMeetingStart() => NotePadWindow.CloseImmediately();
     [HarmonyPatch(typeof(MeetingHud), nameof(MeetingHud.Close))]
     [HarmonyPostfix]
-    public static void OnMeetingEnd() => NotePadWindow.CloseWindow();
+    public static void OnMeetingEnd() => NotePadWindow.CloseImmediately();
     [HarmonyPatch(typeof(EndGameManager), nameof(EndGameManager.Start))]
     [HarmonyPostfix]
     public static void OnEndGame()
     {
-        NotePadWindow.CloseWindow();
+        NotePadWindow.CloseImmediately();
         JotedRoleLabels.Clear();
     }
 }

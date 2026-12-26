@@ -188,6 +188,7 @@ public static class HudManagerPatch
     public static void HudManagerUpdatePatch(HudManager __instance)
     {
         if (PlayerControl.LocalPlayer?.Data == null) return;
+        RoleInfoPatch.CopyWhenReady();
         CreateOrUpdateNotePadButton(__instance);
     }
 
@@ -214,6 +215,10 @@ public static class HudManagerPatch
         NotePadButtonObj.SetActive(false);
         NotePadButtonObj.transform.localPosition = new Vector3(0f, 0.021f, 1f);
     }
+
+    [HarmonyPatch(typeof(ChatController), nameof(ChatController.GetPooledBubble))]
+    [HarmonyPostfix]
+    public static void GetPooledBubblePatch(ChatBubble __result) => RoleInfoPatch.CaptureBubble(__result);
 
     [HarmonyPatch(typeof(ChatController), nameof(ChatController.Update))]
     [HarmonyPostfix]

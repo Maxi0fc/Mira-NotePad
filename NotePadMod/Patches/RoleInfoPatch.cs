@@ -5,6 +5,7 @@ using System.Text.RegularExpressions;
 using BepInEx.Logging;
 using NotePadMod.Compatibility;
 using NotePadMod.UI;
+using UnityEngine;
 
 namespace NotePadMod.Patches;
 
@@ -16,6 +17,12 @@ public static class RoleInfoPatch
     private static readonly HashSet<string> EmptyResultTexts = new(StringComparer.OrdinalIgnoreCase);
     private static readonly List<Regex> EmptyResultTemplates = new();
     private static bool _initialized;
+    private static string? _pendingMessage;
+    private static ChatBubble? _source;
+    private static string _sourceMessage = "";
+    private static string _pendingTitle = "";
+    private static string _sourceTitle = "";
+    private static float _copyAt;
 
     public static void InitializeTouStrings()
     {
@@ -134,8 +141,39 @@ public static class RoleInfoPatch
         if (EmptyResultTexts.Contains(plainMessage)) return;
         if (EmptyResultTemplates.Any(template => template.IsMatch(plainMessage))) return;
 
-        NotePadWindow.AppendRoleInfoEntry(TouIntegration.TranslateRoleWikiLinks(message));
+        FlushBubble();
+        _pendingMessage = message;
+        _pendingTitle = title;
         Log.LogInfo($"Added whitelisted role info to Notepad: {plainTitle}.");
+    }
+
+    public static void CaptureBubble(ChatBubble bubble)
+    {
+        if (_pendingMessage == null) return;
+        _source = bubble;
+        _sourceMessage = _pendingMessage;
+        _sourceTitle = _pendingTitle;
+        _pendingMessage = null;
+        _copyAt = Time.time + 0.5f;
+    }
+
+    public static void CopyWhenReady()
+    {
+        if (_source != null && Time.time >= _copyAt)
+            FlushBubble();
+    }
+
+    public static void ResetCapture()
+    {
+        _pendingMessage = null;
+        _source = null;
+    }
+
+    private static void FlushBubble()
+    {
+        if (_source != null)
+            NotePadWindow.AddRoleBubble(_source, _sourceTitle, _sourceMessage);
+        _source = null;
     }
 
     private static string NormalizeTitle(string title)

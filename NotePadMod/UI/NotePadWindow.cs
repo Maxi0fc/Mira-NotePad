@@ -1,9 +1,12 @@
 using System.Reflection;
 using System.Collections.Generic;
 using NotePadMod.Assets;
+using NotePadMod.Compatibility;
+using NotePadMod.Patches;
 using Reactor.Utilities.Attributes;
 using UnityEngine;
 using UnityEngine.Events;
+using UnityEngine.Rendering;
 using UnityEngine.UI;
 using TMPro;
 
@@ -14,8 +17,29 @@ public class NotePadWindow(nint ptr) : Minigame(ptr)
 {
     private sealed class RoleInfoEntry
     {
-        public string Snippet = "";
+        public GameObject Holder = null!;
+        public ChatBubble Bubble = null!;
+        public NetworkedPlayerInfo? Player;
+        public bool CustomAvatar;
+        public List<AvatarPart> Avatar = new();
+        public Dictionary<int, Material> CleanMaterials = new();
+        public HashSet<int> CleanIds = new();
+        public string Title = "";
+        public string Message = "";
+        public bool Prepared;
         public GameObject? DeleteButton;
+    }
+
+    private sealed class AvatarPart
+    {
+        public SpriteRenderer Target = null!;
+        public Sprite? Sprite;
+        public Material? Material;
+        public MaterialPropertyBlock Block = null!;
+        public Color Color;
+        public bool Enabled;
+        public bool FlipX;
+        public bool FlipY;
     }
 
     private enum NoteTab
@@ -31,13 +55,10 @@ public class NotePadWindow(nint ptr) : Minigame(ptr)
     private static float _lastToggle = -1f;
     private string _content  = "";
     private int    _cursorPos = 0;
-    private string _generalContent = "";
-    private int    _generalCursorPos;
-    private int    _generalFirstVisibleLine;
-    private string _roleInfoContent = "";
     private readonly List<RoleInfoEntry> _roleInfoEntries = new();
-    private int    _roleInfoCursorPos;
-    private int    _roleInfoFirstVisibleLine;
+    private int    _firstRoleBubble;
+    private Rect   _roleView;
+    private float  _dragY;
     private NoteTab _activeTab = NoteTab.General;
     private bool   _focused  = false;
     private float  _cursorBlink  = 0f;
@@ -56,12 +77,22 @@ public class NotePadWindow(nint ptr) : Minigame(ptr)
     private SpriteRenderer? _backgroundRenderer;
     private Transform?     _scaleRoot;
     private Color _generalBackgroundColor = Color.white;
+    private Sprite? _generalBackgroundSprite;
+    private Sprite? _roleInfoBackgroundSprite;
+    private static readonly Color32 RoleInfoBodyColor = new(163, 220, 232, 255);
     private Sprite? _generalTabSprite;
     private Sprite? _roleInfoTabSprite;
+    private const float SlideDuration = 0.25f;
+    private const float SlideDistance = 6f;
+    private float _slideTime;
+    private bool  _slideStarting;
+    private bool  _closing;
     private const float HoldDelay  = 0.4f;
     private const float HoldRepeat = 0.05f;
     private const int   MaxLines   = 13;
     private const float WindowZ       = -50f;
+    private const float BubbleGap     = 0.12f;
+    private const float DragStep      = 0.4f;
     private const float TextPadding   = 0.25f;
     private const float TextWidthFrac = 0.85f;
     private const float TextTopOffset = 0.26f;
@@ -93,7 +124,7 @@ public class NotePadWindow(nint ptr) : Minigame(ptr)
         var settings = NotePadPlugin.Settings;
         return settings.TextColor.Value == NotepadTextColor.Black ? "#000000" : null;
     }
-    public static bool IsOpen => _instance != null && _instance.gameObject.activeSelf;
+    public static bool IsOpen => _instance != null && _instance.gameObject.activeSelf && !_instance._closing;
     private static Vector3 GetWindowPosition() => new Vector3(0f, 0f, WindowZ);
 
     private static void StopLocalPlayer()
@@ -148,12 +179,17 @@ public class NotePadWindow(nint ptr) : Minigame(ptr)
         EnsureInstance();
         if (_instance == null) return;
 
-        _instance.transform.localPosition = GetWindowPosition();
+        _instance._closing = false;
+        _instance._slideTime = 0f;
+        _instance._slideStarting = true;
+        _instance.transform.localPosition = GetWindowPosition() + Vector3.down * SlideDistance;
         ApplyScale();
         _instance.gameObject.SetActive(true);
         _instance.transform.SetAsLastSibling();
         _instance._focused = true;
-        _instance.OpenTouchKeyboard();
+        if (_instance._activeTab == NoteTab.General)
+            _instance.OpenTouchKeyboard();
+        _instance.LayoutRoleBubbles();
 
         StopLocalPlayer();
         Input.ResetInputAxes();
@@ -172,146 +208,511 @@ public class NotePadWindow(nint ptr) : Minigame(ptr)
         EnsureInstance();
         if (_instance == null) return;
 
-        _instance.AppendToTab(NoteTab.General, text);
+        _instance.AppendGeneralText(text);
     }
 
-    public static void AppendRoleInfoText(string text)
+    public static void AppendRoleInfoText(string text) => AppendText(text);
+
+    public static void AddRoleBubble(ChatBubble source, string title, string message)
     {
         EnsureInstance();
         if (_instance == null) return;
 
-        _instance.AppendToTab(NoteTab.RoleInfo, text);
-    }
-
-    public static void AppendRoleInfoEntry(string message)
-    {
-        EnsureInstance();
-        if (_instance == null) return;
-
-        _instance.AddRoleInfoEntry(message);
+        _instance.AddRoleInfoEntry(source, title, message);
     }
 
     public static void CloseWindow()
     {
-        if (_instance != null)
-        {
-            _instance._focused = false;
-            _instance.CloseTouchKeyboard();
-        }
-        if (_instance != null) _instance.gameObject.SetActive(false);
+        if (!IsOpen) return;
+
+        _instance!._focused = false;
+        _instance.CloseTouchKeyboard();
+        _instance._closing = true;
+        _instance._slideTime = 0f;
 
         StopLocalPlayer();
         Input.ResetInputAxes();
     }
 
+    public static void CloseImmediately()
+    {
+        if (_instance != null)
+        {
+            _instance._focused = false;
+            _instance.CloseTouchKeyboard();
+            _instance.FinishClose();
+        }
+
+        StopLocalPlayer();
+        Input.ResetInputAxes();
+    }
+
+    private void FinishClose()
+    {
+        _closing = false;
+        gameObject.SetActive(false);
+    }
+
+    private void SlideOutOfView()
+    {
+        _slideTime += Mathf.Min(Time.unscaledDeltaTime, 1f / 30f);
+        float progress = Mathf.Clamp01(_slideTime / SlideDuration);
+        float travelled = Mathf.Pow(progress, 3f);
+        transform.localPosition = GetWindowPosition() + Vector3.down * (SlideDistance * travelled);
+        if (progress >= 1f)
+            FinishClose();
+    }
+
     public static void ClearText()
     {
+        RoleInfoPatch.ResetCapture();
         if (_instance == null) return;
-        _instance._generalContent = "";
-        _instance._generalCursorPos = 0;
-        _instance._generalFirstVisibleLine = 0;
-        _instance._roleInfoContent = "";
+        _instance._content = "";
+        _instance._cursorPos = 0;
+        _instance._firstVisibleLine = 0;
         _instance.ClearRoleInfoEntries();
-        _instance._roleInfoCursorPos = 0;
-        _instance._roleInfoFirstVisibleLine = 0;
-        _instance.LoadActiveTab();
         _instance.UpdateDisplay();
     }
 
-    private void AppendToTab(NoteTab tab, string text)
+    private void AppendGeneralText(string text)
     {
-        SaveActiveTab();
-
-        if (tab == NoteTab.General)
-        {
-            string separator = _generalContent.Length > 0 ? "\n" : "";
-            _generalContent += separator + text;
-            _generalCursorPos = _generalContent.Length;
-        }
-        else
-        {
-            string separator = _roleInfoContent.Length > 0 ? "\n" : "";
-            _roleInfoContent += separator + text;
-            _roleInfoCursorPos = _roleInfoContent.Length;
-        }
-
-        LoadActiveTab();
+        string separator = _content.Length > 0 ? "\n" : "";
+        _content += separator + text;
+        _cursorPos = _content.Length;
         UpdateDisplay();
     }
 
-    private void AddRoleInfoEntry(string message)
+    private void AddRoleInfoEntry(ChatBubble source, string title, string message)
     {
-        SaveActiveTab();
-        string snippet = $"{message}\n\n";
-        _roleInfoEntries.Add(new RoleInfoEntry { Snippet = snippet });
-        _roleInfoContent += (_roleInfoContent.Length > 0 ? "\n" : "") + snippet;
-        _roleInfoCursorPos = _roleInfoContent.Length;
-        LoadActiveTab();
-        UpdateDisplay();
+        var holder = new GameObject("RoleBubble");
+        holder.layer = 5;
+        holder.SetActive(false);
+        holder.transform.SetParent(transform, false);
+        holder.AddComponent<SortingGroup>().sortingOrder = PanelSortingOrder + 4000;
+
+        var bubble = Object.Instantiate(source, holder.transform);
+        bubble.transform.localPosition = Vector3.zero;
+        bubble.transform.localScale = Vector3.one;
+        bubble.gameObject.SetActive(true);
+        SetLayerRecursively(bubble.gameObject, 5);
+
+        _roleInfoEntries.Insert(0, new RoleInfoEntry
+        {
+            Holder = holder,
+            Bubble = bubble,
+            Avatar = CopyAvatar(source, bubble),
+            Player = source.playerInfo,
+            CustomAvatar = !source.Player.cosmetics.currentBodySprite.BodySprite.enabled,
+            Title = title,
+            Message = message,
+        });
+        _firstRoleBubble = 0;
+        LayoutRoleBubbles();
+    }
+
+    private void PrepareRoleBubble(RoleInfoEntry entry)
+    {
+        if (entry.Prepared) return;
+        entry.Prepared = true;
+        if (entry.Player != null && !entry.CustomAvatar)
+        {
+            entry.Bubble.Player.UpdateFromEitherPlayerDataOrCache(entry.Player, PlayerOutfitType.Default, PlayerMaterial.MaskType.None, false, null);
+            entry.Bubble.Player.ToggleName(false);
+        }
+        var name = entry.Bubble.NameText;
+        name.gameObject.SetActive(true);
+        name.enabled = true;
+        name.text = entry.Title;
+        TouIntegration.RestoreWikiLinks(entry.Bubble.TextArea, entry.Message);
+        UnmaskBubble(entry.Bubble);
+        RaisePlayer(entry.Bubble);
+        name.ForceMeshUpdate();
+        entry.Bubble.TextArea.ForceMeshUpdate();
+        FixBubbleLayers(entry);
+        LogBubble(entry.Bubble);
+    }
+
+    private static void RaisePlayer(ChatBubble bubble)
+    {
+        var player = bubble.Player.gameObject;
+        var group = player.GetComponent<SortingGroup>();
+        if (group == null)
+            group = player.AddComponent<SortingGroup>();
+        group.sortingLayerID = bubble.Background.sortingLayerID;
+        group.sortingOrder = bubble.Background.sortingOrder + 1;
+    }
+
+    private static readonly Dictionary<int, Material> _unmaskedMaterials = new();
+    private static readonly HashSet<int> _unmaskedIds = new();
+
+    private static void FixBubbleLayers(RoleInfoEntry entry)
+    {
+        var bubble = entry.Bubble;
+        var body = bubble.TextArea.GetComponent<MeshRenderer>();
+        var title = bubble.NameText.GetComponent<MeshRenderer>();
+        int textOrder = bubble.Background.sortingOrder + 2;
+        foreach (var renderer in new[] { body, title })
+        {
+            if (renderer == null) continue;
+            renderer.enabled = true;
+            renderer.sortingLayerID = bubble.Background.sortingLayerID;
+            renderer.sortingOrder = textOrder;
+        }
+
+        UnmaskText(bubble.NameText);
+        UnmaskText(bubble.TextArea);
+
+        FixSubMeshes(bubble.NameText);
+        FixSubMeshes(bubble.TextArea);
+
+        foreach (var part in entry.Avatar)
+            ApplyAvatarPart(part);
+        OrderAvatar(bubble);
+        UnmaskAvatar(entry);
+    }
+
+    private static void UnmaskAvatar(RoleInfoEntry entry)
+    {
+        foreach (var renderer in entry.Bubble.Player.GetComponentsInChildren<SpriteRenderer>(true))
+        {
+            var source = renderer.sharedMaterial;
+            if (source == null || entry.CleanIds.Contains(source.GetInstanceID())) continue;
+
+            bool usesPlayerColors = source.HasProperty("_BodyColor");
+            if (!entry.CleanMaterials.TryGetValue(source.GetInstanceID(), out var clean) || clean == null)
+            {
+                clean = usesPlayerColors
+                    ? new Material(HatManager.Instance.PlayerMaterial)
+                    : new Material(Shader.Find("Sprites/Default"));
+                clean.hideFlags |= HideFlags.HideAndDontSave;
+                if (clean.HasProperty("_MaskLayer")) clean.SetFloat("_MaskLayer", 0f);
+                if (clean.HasProperty("_StencilComp")) clean.SetFloat("_StencilComp", 8f);
+                entry.CleanMaterials[source.GetInstanceID()] = clean;
+                entry.CleanIds.Add(clean.GetInstanceID());
+            }
+
+            if (usesPlayerColors)
+            {
+                clean.SetColor("_BodyColor", source.GetColor("_BodyColor"));
+                clean.SetColor("_BackColor", source.GetColor("_BackColor"));
+                clean.SetColor("_VisorColor", source.GetColor("_VisorColor"));
+            }
+            renderer.sharedMaterial = clean;
+        }
+    }
+
+    private static void OrderAvatar(ChatBubble bubble)
+    {
+        var renderers = new List<SpriteRenderer>();
+        foreach (var renderer in bubble.Player.GetComponentsInChildren<SpriteRenderer>(true))
+            renderers.Add(renderer);
+        renderers.Sort((a, b) => b.transform.position.z.CompareTo(a.transform.position.z));
+        for (int i = 0; i < renderers.Count; i++)
+        {
+            renderers[i].maskInteraction = SpriteMaskInteraction.None;
+            renderers[i].sortingLayerID = bubble.Background.sortingLayerID;
+            renderers[i].sortingOrder = 200 + i;
+        }
+    }
+
+    private static List<AvatarPart> CopyAvatar(ChatBubble source, ChatBubble copy)
+    {
+        var parts = new List<AvatarPart>();
+        var from = source.Player.GetComponentsInChildren<SpriteRenderer>(true);
+        var to = copy.Player.GetComponentsInChildren<SpriteRenderer>(true);
+        if (from.Length != to.Length)
+            Log.LogWarning($"Avatar copy mismatch: {from.Length} source renderers, {to.Length} copied.");
+
+        for (int i = 0; i < from.Length && i < to.Length; i++)
+        {
+            var renderer = from[i];
+            Material? material = null;
+            if (renderer.sharedMaterial != null)
+            {
+                material = new Material(renderer.sharedMaterial);
+                material.hideFlags |= HideFlags.HideAndDontSave;
+                material.SetFloat("_StencilComp", 8f);
+
+                var player = source.playerInfo;
+                if (player != null)
+                {
+                    int colorId = player.DefaultOutfit.ColorId;
+                    if (colorId >= 0 && colorId < Palette.PlayerColors.Length)
+                    {
+                        material.SetColor("_BodyColor", Palette.PlayerColors[colorId]);
+                        material.SetColor("_BackColor", Palette.ShadowColors[colorId]);
+                        material.SetColor("_VisorColor", Palette.VisorColor);
+                    }
+                }
+            }
+
+            var block = new MaterialPropertyBlock();
+            renderer.GetPropertyBlock(block);
+
+            parts.Add(new AvatarPart
+            {
+                Target = to[i],
+                Sprite = renderer.sprite,
+                Material = material,
+                Block = block,
+                Color = renderer.color,
+                Enabled = renderer.enabled,
+                FlipX = renderer.flipX,
+                FlipY = renderer.flipY,
+            });
+        }
+
+        return parts;
+    }
+
+    private static void ApplyAvatarPart(AvatarPart part)
+    {
+        var target = part.Target;
+        if (target == null || part.Sprite == null) return;
+        target.sprite = part.Sprite;
+        if (part.Material != null)
+            target.sharedMaterial = part.Material;
+        target.SetPropertyBlock(part.Block);
+        target.color = part.Color;
+        target.enabled = part.Enabled;
+        target.flipX = part.FlipX;
+        target.flipY = part.FlipY;
+    }
+
+    private static void FixSubMeshes(TMP_Text text)
+    {
+        if (text.havePropertiesChanged)
+            text.ForceMeshUpdate();
+
+        var main = text.GetComponent<MeshRenderer>();
+        foreach (var subMesh in text.GetComponentsInChildren<TMP_SubMesh>(true))
+        {
+            var renderer = subMesh.GetComponent<MeshRenderer>();
+            if (main != null && renderer != null)
+            {
+                renderer.sortingLayerID = main.sortingLayerID;
+                renderer.sortingOrder = main.sortingOrder;
+            }
+
+            var source = subMesh.sharedMaterial;
+            if (source == null || _unmaskedIds.Contains(source.GetInstanceID())) continue;
+
+            if (!_unmaskedMaterials.TryGetValue(source.GetInstanceID(), out var copy) || copy == null)
+            {
+                copy = new Material(source);
+                copy.hideFlags |= HideFlags.HideAndDontSave;
+                copy.SetFloat("_StencilComp", 8f);
+                _unmaskedMaterials[source.GetInstanceID()] = copy;
+                _unmaskedIds.Add(copy.GetInstanceID());
+            }
+            subMesh.sharedMaterial = copy;
+        }
+    }
+
+    private static void UnmaskBubble(ChatBubble bubble)
+    {
+        bubble.Background.material = new Material(Shader.Find("Sprites/Default"));
+        bubble.Background.maskInteraction = SpriteMaskInteraction.None;
+        UnmaskText(bubble.NameText);
+        UnmaskText(bubble.TextArea);
+    }
+
+    private static void UnmaskText(TMP_Text text)
+    {
+        var material = text.fontMaterial;
+        material.SetFloat("_StencilComp", 8f);
+    }
+
+    private static void LogBubble(ChatBubble bubble)
+    {
+        foreach (var renderer in bubble.GetComponentsInChildren<Renderer>(true))
+        {
+            var material = renderer.sharedMaterial;
+            var sprite = renderer.TryCast<SpriteRenderer>();
+            Log.LogInfo(
+                $"Bubble {renderer.name}: active={renderer.gameObject.activeInHierarchy} enabled={renderer.enabled} " +
+                $"layer={renderer.gameObject.layer} sorting={renderer.sortingLayerName}/{renderer.sortingOrder} " +
+                $"z={renderer.transform.position.z} size={renderer.bounds.size.x}x{renderer.bounds.size.y} " +
+                $"mask={(sprite != null ? sprite.maskInteraction.ToString() : "-")} " +
+                $"alpha={(sprite != null ? sprite.color.a.ToString() : "-")} " +
+                $"shader={(material != null ? material.shader.name : "none")} " +
+                $"stencil={(material != null && material.HasProperty("_Stencil") ? material.GetFloat("_Stencil").ToString() : "-")} " +
+                $"comp={(material != null && material.HasProperty("_StencilComp") ? material.GetFloat("_StencilComp").ToString() : "-")}");
+        }
+    }
+
+    private void LayoutRoleBubbles()
+    {
+        foreach (var entry in _roleInfoEntries)
+        {
+            entry.Holder.SetActive(false);
+            if (entry.DeleteButton != null)
+                entry.DeleteButton.SetActive(false);
+        }
+
+        if (_activeTab != NoteTab.RoleInfo || !IsOpen || _scaleRoot == null || _panelInstance == null)
+            return;
+
+        _firstRoleBubble = Mathf.Clamp(_firstRoleBubble, 0, Mathf.Max(0, _roleInfoEntries.Count - 1));
+        float top = _roleView.yMax;
+        for (int i = _firstRoleBubble; i < _roleInfoEntries.Count; i++)
+        {
+            var entry = _roleInfoEntries[i];
+            var holder = entry.Holder.transform;
+            holder.SetParent(_scaleRoot, false);
+            holder.localPosition = new Vector3(0f, 0f, -0.3f);
+            holder.localScale = Vector3.one;
+            entry.Holder.SetActive(true);
+            PrepareRoleBubble(entry);
+
+            var size = _scaleRoot.InverseTransformVector(entry.Bubble.Background.bounds.size);
+            float scale = Mathf.Min(1f, Mathf.Min(_roleView.width / size.x, _roleView.height / size.y));
+            float height = size.y * scale;
+            if (i > _firstRoleBubble && top - height < _roleView.yMin)
+            {
+                entry.Holder.SetActive(false);
+                break;
+            }
+
+            holder.localScale = Vector3.one * scale;
+            var center = _scaleRoot.InverseTransformPoint(entry.Bubble.Background.bounds.center);
+            holder.localPosition += new Vector3(_roleView.center.x - center.x, top - height * 0.5f - center.y, 0f);
+            ShowDeleteButton(entry, top - 0.15f);
+            top -= height + BubbleGap;
+        }
+    }
+
+    private void ShowDeleteButton(RoleInfoEntry entry, float y)
+    {
+        var template = _panelInstance!.transform.Find("CloseButton");
+        if (template == null) return;
+
+        if (entry.DeleteButton == null)
+        {
+            entry.DeleteButton = Object.Instantiate(template.gameObject, _panelInstance.transform);
+            entry.DeleteButton.name = "RoleInfoDeleteButton";
+            var passiveButton = entry.DeleteButton.GetComponent<PassiveButton>();
+            if (passiveButton != null)
+            {
+                passiveButton.OnClick = new Button.ButtonClickedEvent();
+                var capturedEntry = entry;
+                passiveButton.OnClick.AddListener((UnityAction)(() => RemoveRoleInfoEntry(capturedEntry)));
+            }
+            foreach (var renderer in entry.DeleteButton.GetComponentsInChildren<SpriteRenderer>(true))
+                renderer.sprite = NotepadAssets.DeleteInfoSprite.LoadAsset();
+            SetSortingOrderRecursively(entry.DeleteButton.transform, PanelSortingOrder + 3);
+        }
+
+        entry.DeleteButton.SetActive(true);
+        entry.DeleteButton.transform.localPosition = new Vector3(_roleView.xMax + 0.22f, y, -0.4f);
+        entry.DeleteButton.transform.localScale = Vector3.one * 0.3f;
+    }
+
+    private void ScrollRoleBubbles(float scroll)
+    {
+        int step = 0;
+        if (scroll != 0f)
+            step = scroll > 0f ? -1 : 1;
+
+        float mouseY = Camera.main.ScreenToWorldPoint(Input.mousePosition).y;
+        if (Input.GetMouseButton(0) && Mathf.Abs(mouseY - _dragY) >= DragStep)
+        {
+            step = mouseY > _dragY ? 1 : -1;
+            _dragY = mouseY;
+        }
+
+        if (step == 0) return;
+        _firstRoleBubble += step;
+        LayoutRoleBubbles();
+    }
+
+    private void SlideIntoView()
+    {
+        if (_slideTime >= SlideDuration) return;
+        if (_slideStarting)
+        {
+            _slideStarting = false;
+            return;
+        }
+        _slideTime += Mathf.Min(Time.unscaledDeltaTime, 1f / 30f);
+        float progress = Mathf.Clamp01(_slideTime / SlideDuration);
+        float remaining = Mathf.Pow(1f - progress, 3f);
+        transform.localPosition = GetWindowPosition() + Vector3.down * (SlideDistance * remaining);
+    }
+
+    private void LateUpdate()
+    {
+        if (_closing)
+        {
+            SlideOutOfView();
+            return;
+        }
+
+        SlideIntoView();
+        if (_activeTab != NoteTab.RoleInfo) return;
+
+        foreach (var entry in _roleInfoEntries)
+        {
+            if (entry.Holder.activeSelf)
+                FixBubbleLayers(entry);
+        }
+
+        if (!Input.GetMouseButtonDown(0)) return;
+
+        foreach (var entry in _roleInfoEntries)
+        {
+            if (entry.Holder.activeSelf &&
+                TMP_TextUtilities.FindIntersectingLink(entry.Bubble.TextArea, Input.mousePosition, Camera.main) >= 0)
+            {
+                CloseWindow();
+                return;
+            }
+        }
+    }
+
+    private void RemoveRoleInfoEntry(RoleInfoEntry entry)
+    {
+        DestroyRoleInfoEntry(entry);
+        _roleInfoEntries.Remove(entry);
+        LayoutRoleBubbles();
+    }
+
+    private static void DestroyRoleInfoEntry(RoleInfoEntry entry)
+    {
+        if (entry.DeleteButton != null)
+            Object.Destroy(entry.DeleteButton);
+        foreach (var part in entry.Avatar)
+        {
+            if (part.Material != null)
+                Object.Destroy(part.Material);
+        }
+        foreach (var material in entry.CleanMaterials.Values)
+        {
+            if (material != null)
+                Object.Destroy(material);
+        }
+        Object.Destroy(entry.Holder);
     }
 
     private void ClearRoleInfoEntries()
     {
         foreach (var entry in _roleInfoEntries)
-        {
-            if (entry.DeleteButton != null)
-                Object.Destroy(entry.DeleteButton);
-        }
+            DestroyRoleInfoEntry(entry);
         _roleInfoEntries.Clear();
-    }
-
-    private void SaveActiveTab()
-    {
-        if (_activeTab == NoteTab.General)
-        {
-            _generalContent = _content;
-            _generalCursorPos = _cursorPos;
-            _generalFirstVisibleLine = _firstVisibleLine;
-        }
-        else
-        {
-            _roleInfoContent = _content;
-            _roleInfoCursorPos = _cursorPos;
-            _roleInfoFirstVisibleLine = _firstVisibleLine;
-        }
-    }
-
-    private void LoadActiveTab()
-    {
-        if (_activeTab == NoteTab.General)
-        {
-            _content = _generalContent;
-            _cursorPos = _generalCursorPos;
-            _firstVisibleLine = _generalFirstVisibleLine;
-        }
-        else
-        {
-            _content = _roleInfoContent;
-            _cursorPos = _roleInfoCursorPos;
-            _firstVisibleLine = _roleInfoFirstVisibleLine;
-        }
+        _firstRoleBubble = 0;
     }
 
     private void SwitchTab(NoteTab tab)
     {
         if (_activeTab == tab) return;
-        SaveActiveTab();
         _activeTab = tab;
-        LoadActiveTab();
         _cursorVisible = true;
         _cursorBlink = 0f;
+        if (tab == NoteTab.RoleInfo)
+            CloseTouchKeyboard();
+        else
+            OpenTouchKeyboard();
         UpdateTabVisuals();
-        UpdateDisplay();
-    }
-
-    private void ClearRoleInfoText()
-    {
-        SaveActiveTab();
-        _roleInfoContent = "";
-        ClearRoleInfoEntries();
-        _roleInfoCursorPos = 0;
-        _roleInfoFirstVisibleLine = 0;
-        LoadActiveTab();
         UpdateDisplay();
     }
 
@@ -352,6 +753,8 @@ public class NotePadWindow(nint ptr) : Minigame(ptr)
 
         if (mouseDown)
         {
+            _dragY = Camera.main.ScreenToWorldPoint(Input.mousePosition).y;
+
             if (IsMouseOverManagedButton())
                 return;
 
@@ -372,13 +775,20 @@ public class NotePadWindow(nint ptr) : Minigame(ptr)
             if (insideWindow)
             {
                 _focused = true;
-                PlaceCursorAtMouse();
+                if (_activeTab == NoteTab.General)
+                    PlaceCursorAtMouse();
             }
             else
             {
                 _focused = false;
                 return;
             }
+        }
+
+        if (_activeTab == NoteTab.RoleInfo)
+        {
+            ScrollRoleBubbles(scroll);
+            return;
         }
 
         if (scroll != 0f)
@@ -565,102 +975,6 @@ public class NotePadWindow(nint ptr) : Minigame(ptr)
             display = $"<color={colorTag}>{display}</color>";
 
         _displayTmp.text = display;
-        UpdateRoleInfoDeleteButtons();
-    }
-
-    private void UpdateRoleInfoDeleteButtons()
-    {
-        HideRoleInfoDeleteButtons();
-        if (_activeTab != NoteTab.RoleInfo || _panelInstance == null || _displayTmp == null)
-        {
-            return;
-        }
-
-        var template = _panelInstance.transform.Find("CloseButton");
-        if (template == null) return;
-
-        var backgroundBounds = _backgroundRenderer != null
-            ? _backgroundRenderer.bounds
-            : new Bounds(transform.position, new Vector3(4f, 4f, 1f));
-        float lineHeight = _displayTmp.textInfo.lineInfo.Length > 0
-            ? _displayTmp.textInfo.lineInfo[0].lineHeight * _displayTmp.transform.lossyScale.y
-            : 0.2f;
-        int searchStart = 0;
-        foreach (var entry in _roleInfoEntries)
-        {
-            int entryStart = _content.IndexOf(entry.Snippet, searchStart, System.StringComparison.Ordinal);
-            if (entryStart < 0)
-                continue;
-            searchStart = entryStart + entry.Snippet.Length;
-
-            int entryLine = GetLogicalLineBefore(_content, entryStart);
-            int visibleLine = entryLine - _firstVisibleLine;
-            if (visibleLine < 0 || visibleLine >= MaxLines)
-                continue;
-
-            if (entry.DeleteButton == null)
-            {
-                entry.DeleteButton = Object.Instantiate(template.gameObject, _panelInstance.transform);
-                entry.DeleteButton.name = "RoleInfoDeleteButton";
-                var passiveButton = entry.DeleteButton.GetComponent<PassiveButton>();
-                if (passiveButton != null)
-                {
-                    passiveButton.OnClick = new Button.ButtonClickedEvent();
-                    var capturedEntry = entry;
-                    passiveButton.OnClick.AddListener((UnityAction)(() => RemoveRoleInfoEntry(capturedEntry)));
-                }
-                foreach (var renderer in entry.DeleteButton.GetComponentsInChildren<SpriteRenderer>(true))
-    renderer.sprite = NotepadAssets.DeleteInfoSprite.LoadAsset();
-                SetSortingOrderRecursively(entry.DeleteButton.transform, PanelSortingOrder + 3);
-            }
-
-            entry.DeleteButton.SetActive(true);
-            float buttonY = backgroundBounds.max.y - TextPadding - TextTopOffset - (visibleLine * lineHeight);
-            Vector3 worldPosition = new Vector3(
-                backgroundBounds.max.x - 0.28f,
-                buttonY,
-                _displayTmp.transform.position.z - 0.25f);
-            entry.DeleteButton.transform.position = worldPosition;
-            entry.DeleteButton.transform.localScale = Vector3.one * 0.3f;
-        }
-    }
-
-    private void RemoveRoleInfoEntry(RoleInfoEntry entry)
-    {
-        SaveActiveTab();
-        int start = _roleInfoContent.IndexOf(entry.Snippet, System.StringComparison.Ordinal);
-        if (start >= 0)
-            _roleInfoContent = _roleInfoContent.Remove(start, entry.Snippet.Length);
-        if (entry.DeleteButton != null)
-        {
-            Object.Destroy(entry.DeleteButton);
-            entry.DeleteButton = null;
-        }
-        _roleInfoEntries.Remove(entry);
-        if (_roleInfoCursorPos > _roleInfoContent.Length)
-            _roleInfoCursorPos = _roleInfoContent.Length;
-        LoadActiveTab();
-        UpdateDisplay();
-    }
-
-    private void HideRoleInfoDeleteButtons()
-    {
-        foreach (var entry in _roleInfoEntries)
-        {
-            if (entry.DeleteButton != null)
-                entry.DeleteButton.SetActive(false);
-        }
-    }
-
-    private static int GetLogicalLineBefore(string text, int characterIndex)
-    {
-        int line = 0;
-        int end = Mathf.Clamp(characterIndex, 0, text.Length);
-        for (int i = 0; i < end; i++)
-        {
-            if (text[i] == '\n') line++;
-        }
-        return line;
     }
 
     private bool IsMouseOverManagedButton()
@@ -696,12 +1010,17 @@ public class NotePadWindow(nint ptr) : Minigame(ptr)
             _linesObject.SetActive(!roleInfoActive);
         if (_backgroundRenderer != null)
         {
-            _backgroundRenderer.color = roleInfoActive
-                ? new Color(0.871f, 0.987f, 1.185f)
-                : _generalBackgroundColor;
+            _generalBackgroundSprite ??= _backgroundRenderer.sprite;
+            if (roleInfoActive && _roleInfoBackgroundSprite == null)
+                _roleInfoBackgroundSprite = BackgroundRecolor.Create(_generalBackgroundSprite, RoleInfoBodyColor);
+            _backgroundRenderer.sprite = roleInfoActive ? _roleInfoBackgroundSprite : _generalBackgroundSprite;
+            _backgroundRenderer.color = _generalBackgroundColor;
         }
         if (_roleInfoLineOverlay != null)
             _roleInfoLineOverlay.SetActive(roleInfoActive);
+        if (_displayTmp != null)
+            _displayTmp.gameObject.SetActive(!roleInfoActive);
+        LayoutRoleBubbles();
     }
 
     private void SetTabButtonSprite(bool roleInfoActive)
@@ -844,7 +1163,7 @@ public class NotePadWindow(nint ptr) : Minigame(ptr)
             new Rect(0f, 0f, 1f, 1f),
             new Vector2(0.5f, 0.5f),
             1f);
-        renderer.color = Color.white;
+        renderer.color = new Color(0.55f, 0.62f, 0.68f);
         renderer.sortingOrder = PanelSortingOrder + 1;
         overlay.transform.localScale = new Vector3(
             Mathf.Max(0.1f, backgroundBounds.size.x - 0.45f),
@@ -1049,10 +1368,19 @@ public class NotePadWindow(nint ptr) : Minigame(ptr)
             closeButton.OnClick.AddListener((UnityAction)CloseWindow);
         }
 
+        if (_backgroundRenderer != null)
+        {
+            var bounds = _backgroundRenderer.bounds;
+            var min = _scaleRoot.InverseTransformPoint(bounds.min);
+            var max = _scaleRoot.InverseTransformPoint(bounds.max);
+            _roleView = Rect.MinMaxRect(min.x + 0.2f, min.y + 0.25f, max.x - 0.5f, max.y - 0.65f);
+        }
+
         CreateTabControls();
 
         UpdateDisplay();
         ApplyScale();
+        LayoutRoleBubbles();
     }
 
     private void OnDestroy() => _instance = null;
