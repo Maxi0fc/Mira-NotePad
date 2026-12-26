@@ -228,35 +228,14 @@ public static class HudManagerPatch
             NotePadWindow.ForceToFront();
     }
 
-    [HarmonyPatch(typeof(KeyboardJoystick), nameof(KeyboardJoystick.Update))]
+    [HarmonyPatch(typeof(PlayerControl), nameof(PlayerControl.CanMove), MethodType.Getter)]
     [HarmonyPrefix]
-    public static bool KeyboardJoystickUpdatePatch() => !NotePadWindow.IsOpen;
-
-    [HarmonyPatch(typeof(FollowerCamera), nameof(FollowerCamera.Update))]
-    [HarmonyPrefix]
-    public static bool FollowerCameraUpdatePatch() => !NotePadWindow.IsOpen;
-
-    [HarmonyPatch(typeof(LobbyBehaviour), nameof(LobbyBehaviour.Update))]
-    [HarmonyPrefix]
-    public static bool LobbyBehaviourUpdatePatch() => !NotePadWindow.IsOpen;
-
-    [HarmonyPatch(typeof(PlayerPhysics), nameof(PlayerPhysics.FixedUpdate))]
-    [HarmonyPrefix]
-    public static bool PlayerPhysicsFixedUpdatePatch(PlayerPhysics __instance)
+    public static bool PlayerControlCanMovePatch(PlayerControl __instance, ref bool __result)
     {
-        if (!NotePadWindow.IsOpen) return true;
-        if (__instance.myPlayer != PlayerControl.LocalPlayer) return true;
-        __instance.body.velocity = Vector2.zero;
-        __instance.body.angularVelocity = 0f;
-        return false;
-    }
+        if (!NotePadWindow.IsOpen || __instance != PlayerControl.LocalPlayer)
+            return true;
 
-    [HarmonyPatch(typeof(PlayerPhysics), nameof(PlayerPhysics.WalkPlayerTo))]
-    [HarmonyPrefix]
-    public static bool WalkPlayerToPatch(PlayerPhysics __instance)
-    {
-        if (!NotePadWindow.IsOpen) return true;
-        if (__instance.myPlayer != PlayerControl.LocalPlayer) return true;
+        __result = false;
         return false;
     }
 }

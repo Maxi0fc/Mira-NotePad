@@ -127,11 +127,11 @@ public class NotePadWindow(nint ptr) : Minigame(ptr)
     public static bool IsOpen => _instance != null && _instance.gameObject.activeSelf && !_instance._closing;
     private static Vector3 GetWindowPosition() => new Vector3(0f, 0f, WindowZ);
 
-    private static void StopLocalPlayer()
+    private static void HaltLocalPlayer()
     {
         var player = PlayerControl.LocalPlayer;
-        if (player?.MyPhysics?.body != null)
-            player.MyPhysics.body.velocity = Vector2.zero;
+        if (player?.NetTransform != null)
+            player.NetTransform.Halt();
     }
 
     private void OpenTouchKeyboard()
@@ -191,8 +191,7 @@ public class NotePadWindow(nint ptr) : Minigame(ptr)
             _instance.OpenTouchKeyboard();
         _instance.LayoutRoleBubbles();
 
-        StopLocalPlayer();
-        Input.ResetInputAxes();
+        HaltLocalPlayer();
     }
 
     public static void ApplyScale()
@@ -230,8 +229,6 @@ public class NotePadWindow(nint ptr) : Minigame(ptr)
         _instance._closing = true;
         _instance._slideTime = 0f;
 
-        StopLocalPlayer();
-        Input.ResetInputAxes();
     }
 
     public static void CloseImmediately()
@@ -243,8 +240,6 @@ public class NotePadWindow(nint ptr) : Minigame(ptr)
             _instance.FinishClose();
         }
 
-        StopLocalPlayer();
-        Input.ResetInputAxes();
     }
 
     private void FinishClose()
