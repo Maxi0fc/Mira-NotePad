@@ -16,16 +16,6 @@ namespace NotePadMod.MeetingAbilities;
 public sealed class RoleJotButton : TargetedMeetingButton
 {
     public static event Action<byte>? JotRequested;
-
-    /*
-     * MiraAPI's CreateButton() names each ability's GameObject
-     * "{Name}Button" (see TargetedMeetingButton.CreateButton), and
-     * attaches a MeetingAbilityBehaviour component to it - not this
-     * class. RoleJotButton itself is a plain C# class, never a
-     * Component, so GetComponent<RoleJotButton>() can never match
-     * anything. Identify "is this the Jot button" by that stable
-     * GameObject name instead.
-     */
     internal static readonly string JotButtonGameObjectName = new RoleJotButton().Name + "Button";
 
     [RegisterEvent]
@@ -54,14 +44,6 @@ public sealed class RoleJotButton : TargetedMeetingButton
         @event.Cancel();
     }
 
-    /*
-     * Once votes are spent, only Jot should still be usable -
-     * everywhere, not just on whichever row was last clicked. Every
-     * targeted ability button (Jot, TOU's Prosecute, etc.) gets
-     * parented under every player's playerVoteArea.Buttons by
-     * MiraAPI's MeetingButtonManager, so we sweep every row (plus
-     * the Skip button, which uses the same PlayerVoteArea UI).
-     */
     private static void HideNonJotButtons()
     {
         if (MeetingHud.Instance == null) return;

@@ -21,10 +21,6 @@ public static class JotedRoleLabels
         return Labels.Remove(playerId, out removedText!);
     }
 
-    /// <summary>
-    /// A snapshot copy of currently-jotted player IDs, safe to
-    /// iterate while removing entries from the live dictionary.
-    /// </summary>
     public static List<byte> GetJottedPlayerIdsSnapshot()
     {
         return new List<byte>(Labels.Keys);
